@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Гексополис — прототип</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Arial, sans-serif;
+      background: #111820;
+      color: #eef2f6;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; }
+    body { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+    button { font: inherit; cursor: pointer; }
+    button:disabled { cursor: default; opacity: 0.4; }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 8px 18px;
+      background: #20262d;
+    }
+
+    h1 { margin: 0; font-size: 21px; }
+    .status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; font-size: 13px; font-weight: bold; }
+
+    main { min-height: 0; overflow: hidden; }
+    .board-panel { position: relative; width: 100%; height: 100%; overflow: hidden; }
+    #board { display: block; width: 100%; height: 100%; background: #17212b; touch-action: manipulation; }
+
+    .hand-dock {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      min-height: 108px;
+      padding: 5px 14px 8px;
+      background: transparent;
+    }
+
+    #hand { display: flex; justify-content: center; gap: 9px; }
+    .empty-hand { color: #aeb8c2; }
+
+    .hand-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 88px;
+      height: 96px;
+      padding: 0;
+      border: 2px solid transparent;
+      border-radius: 12px;
+      background: transparent;
+      color: #e5eaf0;
+      transition: border-color 120ms, box-shadow 120ms, transform 120ms;
+    }
+
+    .hand-card:hover {
+      border-color: #7dd3fc;
+      box-shadow: 0 0 16px #38bdf8aa;
+      transform: translateY(-2px);
+    }
+
+    .hand-card.selected { border-color: #facc15; box-shadow: 0 0 13px #facc1577; }
+    .hand-card svg { width: 82px; height: 82px; }
+    .card-code { position: absolute; bottom: -1px; font-family: monospace; font-size: 12px; }
+
+    .dock-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 330px; }
+    .dock-actions button {
+      padding: 6px 10px;
+      border: 1px solid #687480;
+      border-radius: 6px;
+      background: #26313a;
+      color: #f4f7f9;
+      font-size: 13px;
+    }
+    .dock-actions button:hover:not(:disabled) { border-color: #7dd3fc; background: #33414d; }
+
+    .city-cell { stroke: #26313a; stroke-width: 1.3; }
+    .legal-marker { fill: #4ade80; fill-opacity: 0.12; stroke: #4ade80; stroke-width: 3; cursor: pointer; }
+    .legal-marker:hover, .legal-marker.active { fill-opacity: 0.32; stroke: #facc15; }
+    .preview-cell { stroke: #facc15; stroke-width: 3; fill-opacity: 0.7; pointer-events: none; }
+
+    @media (max-width: 850px) {
+      .hand-dock { gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Гексополис</h1>
+    </div>
+    <div class="status">
+      <span id="current-player">Игрок: —</span>
+      <span id="deck-count">Колода: 0</span>
+      <span id="discard-count">Сброс: 0</span>
+      <span id="pass-count">Пропуски: 0</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="board-panel">
+      <svg id="board" role="img" aria-label="Игровой город"></svg>
+    </section>
+  </main>
+
+  <footer class="hand-dock">
+    <div id="hand"></div>
+    <div class="dock-actions">
+      <button id="exchange">Обменять</button>
+      <button id="undo">Отменить</button>
+      <button id="pass">Пропустить</button>
+      <button id="new-game">Новая игра</button>
+    </div>
+  </footer>
+
+  <script>
+    "use strict";
+
+    const SETTINGS = {
+      playerCount: 2,
+      handSize: 2,
+      deck: [
+        "000", "001", "002", "003",
+        "010", "011", "012", "013",
+        "020", "021", "022", "023",
+        "030", "031", "032", "033",
+        "100", "101", "102", "103",
+        "110", "111", "112", "113",
+        "120", "121", "122", "123",
+        "130", "131", "132", "133",
+        "200", "201", "202", "203",
+        "210", "211", "212", "213",
+        "220", "221", "222", "223",
+        "230", "231", "232", "233",
+        "300", "301", "302", "303",
+        "310", "311", "312", "313",
+        "320", "321", "322", "323",
+        "330", "331", "332", "333"
+      ]
+    };
+
+    const FIELD_TYPES = [
+      { name: "Дом", color: "#ef767a" },
+      { name: "Магазин", color: "#60a5fa" },
+      { name: "Склад", color: "#a8b0b8" },
+      { name: "Парк", color: "#65c18c" }
+    ];
+
+    const START_POSITIONS = [
+      [0, 0], [1, 1], [-1, 2], [-2, 1],
+      [-1, -1], [1, -2], [2, -1]
+    ];
+    const HEX_SIZE = 52;
+    const BOARD_VIEW_BOX = "-800 -700 1600 1400";
+    const SVG_NS = "http://www.w3.org/2000/svg";
+
+    function axialCenter(q, r, size = HEX_SIZE) {
+      return [size * (q + r / 2), size * Math.sqrt(3) * r / 2];
+    }
+
+    function rotatePoint([x, y], angle) {
+      const radians = angle * Math.PI / 180;
+      return [x * Math.cos(radians) - y * Math.sin(radians), x * Math.sin(radians) + y * Math.cos(radians)];
+    }
+
+    function coordinateKey(value) {
+      return Math.round(value * 1000) / 1000;
+    }
+
+    function cellKey(vertices) {
+      return vertices
+        .map(([x, y]) => `${coordinateKey(x)},${coordinateKey(y)}`)
+        .sort()
+        .join("|");
+    }
+
+    function getTileCells(tile, q, r, orientation = 0, size = HEX_SIZE) {
+      const [centerX, centerY] = axialCenter(q, r, size);
+      const base = [[0, 0], [size, 0], [size / 2, size * Math.sqrt(3) / 2], [-size / 2, size * Math.sqrt(3) / 2]];
+      return [...tile.combo].map((value, index) => {
+        const angle = orientation * 60 + index * 120;
+        const vertices = base.map(point => {
+          const [x, y] = rotatePoint(point, angle);
+          return [x + centerX, y + centerY];
+        });
+        const center = vertices.reduce(([x, y], vertex) => [x + vertex[0] / 4, y + vertex[1] / 4], [0, 0]);
+        return { type: Number(value), vertices, center, key: cellKey(vertices) };
+      });
+    }
+
+    function getHexVertices(q, r, size = HEX_SIZE) {
+      const [centerX, centerY] = axialCenter(q, r, size);
+      return Array.from({ length: 6 }, (_, index) => {
+        const [x, y] = rotatePoint([size, 0], index * 60);
+        return [x + centerX, y + centerY];
+      });
+    }
+
+    function pointsAttribute(vertices) {
+      return vertices.map(([x, y]) => `${coordinateKey(x)},${coordinateKey(y)}`).join(" ");
+    }
+
+    function makeSvgElement(name, attributes = {}) {
+      const element = document.createElementNS(SVG_NS, name);
+      for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+      return element;
+    }
+
+    function makeTileSvg(tile, orientation = 0) {
+      const svg = makeSvgElement("svg", { viewBox: "-38 -38 76 76", role: "img", "aria-label": `Тайл ${tile.combo}` });
+      for (const cell of getTileCells(tile, 0, 0, orientation, 32)) {
+        svg.append(makeSvgElement("polygon", {
+          points: pointsAttribute(cell.vertices),
+          fill: FIELD_TYPES[cell.type].color,
+          class: "city-cell"
+        }));
+      }
+      return svg;
+    }
+
+    function fitBoard() {
+      document.getElementById("board").setAttribute("viewBox", BOARD_VIEW_BOX);
+    }
+
+    function renderBoard() {
+      const board = document.getElementById("board");
+      board.replaceChildren();
+      for (const cell of Object.values(state.cells)) {
+        board.append(makeSvgElement("polygon", {
+          points: pointsAttribute(cell.vertices),
+          fill: FIELD_TYPES[cell.type].color,
+          class: "city-cell"
+        }));
+      }
+
+      for (const move of selectedLegalMoves()) {
+        const vertices = getHexVertices(move.q, move.r);
+        board.append(makeSvgElement("polygon", {
+          points: pointsAttribute(vertices),
+          class: `legal-marker${move.key === ui.previewKey ? " active" : ""}`,
+          "data-position": move.key,
+          role: "button",
+          "aria-label": `Позиция ${move.key}`
+        }));
+      }
+
+      const preview = previewMove();
+      if (preview) {
+        for (const cell of preview.cells) {
+          board.append(makeSvgElement("polygon", {
+            points: pointsAttribute(cell.vertices),
+            fill: FIELD_TYPES[cell.type].color,
+            class: "preview-cell"
+          }));
+        }
+      }
+      fitBoard();
+    }
+
+    function analyzePlacement(tile, q, r, orientation) {
+      const cells = getTileCells(tile, q, r, orientation);
+      const overlaps = cells.filter(cell => state.cells[cell.key]);
+      const matches = overlaps.filter(cell => state.cells[cell.key].type === cell.type);
+      return {
+        tile,
+        q,
+        r,
+        orientation,
+        key: `${q},${r}`,
+        cells,
+        overlapCount: overlaps.length,
+        matchCount: matches.length,
+        valid: (overlaps.length === 1 || overlaps.length === 2) && matches.length >= 1
+      };
+    }
+
+    function candidateCenters() {
+      const centers = new Map();
+      for (const placement of state.placements) {
+        for (let dq = -2; dq <= 2; dq++) {
+          for (let dr = -2; dr <= 2; dr++) {
+            const q = placement.q + dq;
+            const r = placement.r + dr;
+            centers.set(`${q},${r}`, { q, r });
+          }
+        }
+      }
+      return centers.values();
+    }
+
+    function getLegalMoves(tile, orientation) {
+      const moves = [];
+      for (const { q, r } of candidateCenters()) {
+        const move = analyzePlacement(tile, q, r, orientation);
+        if (move.valid) moves.push(move);
+      }
+      return moves;
+    }
+
+    function playerCanPlace() {
+      const hand = state.hands[state.currentPlayer];
+      for (const tile of hand) {
+        for (let orientation = 0; orientation < 6; orientation++) {
+          if (getLegalMoves(tile, orientation).length > 0) return true;
+        }
+      }
+      return false;
+    }
+
+    function selectedTile() {
+      if (!ui || ui.selectedIds.size !== 1) return null;
+      const [tileId] = ui.selectedIds;
+      return state.hands[state.currentPlayer].find(tile => tile.id === tileId) || null;
+    }
+
+    function tileRotation(tileId) {
+      return ui.rotations[tileId] || 0;
+    }
+
+    function selectedLegalMoves() {
+      const tile = selectedTile();
+      return tile ? getLegalMoves(tile, tileRotation(tile.id)) : [];
+    }
+
+    function previewMove() {
+      return selectedLegalMoves().find(move => move.key === ui.previewKey) || null;
+    }
+
+    function resetSelection() {
+      ui.selectedIds.clear();
+      ui.rotations = {};
+      ui.previewKey = null;
+    }
+
+    function selectTile(tileId) {
+      if (state.gameOver) return;
+      if (!state.hands[state.currentPlayer].some(tile => tile.id === tileId)) return;
+      if (ui.selectedIds.has(tileId)) ui.selectedIds.delete(tileId);
+      else ui.selectedIds.add(tileId);
+      ui.previewKey = null;
+      render();
+    }
+
+    function rotateTile(tileId) {
+      if (state.gameOver || !state.hands[state.currentPlayer].some(tile => tile.id === tileId)) return;
+      ui.rotations[tileId] = (tileRotation(tileId) + 1) % 6;
+      ui.selectedIds.clear();
+      ui.selectedIds.add(tileId);
+      ui.previewKey = null;
+      render();
+    }
+
+    function selectPosition(key) {
+      if (state.gameOver || !selectedTile()) return;
+      if (!selectedLegalMoves().some(move => move.key === key)) return;
+      ui.previewKey = key;
+      render();
+    }
+
+    function recordHistory() {
+      history.push(JSON.stringify(state));
+    }
+
+    function finishAction() {
+      resetSelection();
+      if (state.hands.every(hand => hand.length === 0)) {
+        state.gameOver = true;
+        return;
+      }
+      state.currentPlayer = (state.currentPlayer + 1) % SETTINGS.playerCount;
+    }
+
+    function confirmPlacement() {
+      const move = previewMove();
+      if (state.gameOver || !move) return;
+      recordHistory();
+      for (const cell of move.cells) state.cells[cell.key] = cell;
+      state.placements.push({ tile: move.tile, q: move.q, r: move.r, orientation: move.orientation });
+      const hand = state.hands[state.currentPlayer];
+      const tileIndex = hand.findIndex(tile => tile.id === move.tile.id);
+      hand.splice(tileIndex, 1);
+      const drawn = drawTile();
+      if (drawn) hand.push(drawn);
+      state.passStreak = 0;
+      finishAction();
+      render();
+    }
+
+    function exchangeSelected() {
+      const count = ui.selectedIds.size;
+      if (state.gameOver || count === 0 || count > state.deck.length) return;
+      recordHistory();
+      const hand = state.hands[state.currentPlayer];
+      const exchanged = hand.filter(tile => ui.selectedIds.has(tile.id));
+      state.hands[state.currentPlayer] = hand.filter(tile => !ui.selectedIds.has(tile.id));
+      state.discard.push(...exchanged);
+      for (let i = 0; i < count; i++) state.hands[state.currentPlayer].push(drawTile());
+      state.passStreak = 0;
+      finishAction();
+      render();
+    }
+
+    function playerCanExchange() {
+      return state.hands[state.currentPlayer].length > 0 && state.deck.length > 0;
+    }
+
+    function canPass() {
+      return !state.gameOver && !playerCanExchange() && !playerCanPlace();
+    }
+
+    function passTurn() {
+      if (!canPass()) return;
+      recordHistory();
+      state.passStreak++;
+      resetSelection();
+      if (state.passStreak >= SETTINGS.playerCount) state.gameOver = true;
+      else state.currentPlayer = (state.currentPlayer + 1) % SETTINGS.playerCount;
+      render();
+    }
+
+    function undo() {
+      if (history.length === 0) return;
+      state = JSON.parse(history.pop());
+      resetSelection();
+      render();
+    }
+
+    let state = null;
+    let history = [];
+    let ui = null;
+
+    function validateSettings() {
+      if (!Number.isInteger(SETTINGS.playerCount) || SETTINGS.playerCount < 1 || SETTINGS.playerCount > 4) {
+        throw new Error("playerCount должен быть целым числом от 1 до 4.");
+      }
+      if (!Number.isInteger(SETTINGS.handSize) || SETTINGS.handSize < 1) {
+        throw new Error("handSize должен быть положительным целым числом.");
+      }
+      if (!Array.isArray(SETTINGS.deck) || SETTINGS.deck.some(code => !/^[0-3]{3}$/.test(code))) {
+        throw new Error("Каждая запись deck должна быть строкой из трёх цифр от 0 до 3.");
+      }
+      const required = START_POSITIONS.length + SETTINGS.playerCount * SETTINGS.handSize;
+      if (SETTINGS.deck.length < required) {
+        throw new Error(`Для партии нужно минимум ${required} тайлов.`);
+      }
+    }
+
+    function shuffled(items) {
+      const result = [...items];
+      for (let i = result.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [result[i], result[j]] = [result[j], result[i]];
+      }
+      return result;
+    }
+
+    function drawTile() {
+      return state.deck.pop() || null;
+    }
+
+    function startGame() {
+      validateSettings();
+      history = [];
+      ui = { selectedIds: new Set(), rotations: {}, previewKey: null };
+      state = {
+        cells: {},
+        placements: [],
+        deck: shuffled(SETTINGS.deck.map((combo, index) => ({ id: `tile-${index}`, combo }))),
+        discard: [],
+        hands: Array.from({ length: SETTINGS.playerCount }, () => []),
+        currentPlayer: 0,
+        passStreak: 0,
+        gameOver: false
+      };
+
+      for (const [q, r] of START_POSITIONS) {
+        const tile = drawTile();
+        state.placements.push({ tile, q, r, orientation: 0 });
+        for (const cell of getTileCells(tile, q, r)) state.cells[cell.key] = cell;
+      }
+      for (const hand of state.hands) {
+        for (let i = 0; i < SETTINGS.handSize; i++) hand.push(drawTile());
+      }
+      render();
+    }
+
+    function render() {
+      if (typeof document === "undefined" || !state) return;
+      document.getElementById("current-player").textContent = state.gameOver
+        ? "Игра завершена"
+        : `Игрок: ${state.currentPlayer + 1}`;
+      document.getElementById("deck-count").textContent = `Колода: ${state.deck.length}`;
+      document.getElementById("discard-count").textContent = `Сброс: ${state.discard.length}`;
+      document.getElementById("pass-count").textContent = `Пропуски: ${state.passStreak}`;
+      document.getElementById("undo").disabled = history.length === 0;
+      document.getElementById("exchange").disabled = state.gameOver || ui.selectedIds.size === 0 || ui.selectedIds.size > state.deck.length;
+      document.getElementById("pass").disabled = !canPass();
+      renderBoard();
+
+      const handElement = document.getElementById("hand");
+      handElement.replaceChildren();
+      for (const handTile of state.hands[state.currentPlayer]) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `hand-card${ui.selectedIds.has(handTile.id) ? " selected" : ""}`;
+        card.disabled = state.gameOver;
+        card.setAttribute("aria-pressed", ui.selectedIds.has(handTile.id));
+        card.addEventListener("click", () => selectTile(handTile.id));
+        card.addEventListener("contextmenu", event => {
+          event.preventDefault();
+          rotateTile(handTile.id);
+        });
+        const code = document.createElement("span");
+        code.className = "card-code";
+        code.textContent = handTile.combo;
+        card.append(makeTileSvg(handTile, tileRotation(handTile.id)), code);
+        handElement.append(card);
+      }
+      if (state.hands[state.currentPlayer].length === 0) {
+        handElement.textContent = "Карт на руке нет.";
+      }
+    }
+
+    if (typeof document !== "undefined") {
+      document.getElementById("new-game").addEventListener("click", startGame);
+      document.getElementById("undo").addEventListener("click", undo);
+      document.getElementById("exchange").addEventListener("click", exchangeSelected);
+      document.getElementById("pass").addEventListener("click", passTurn);
+      document.getElementById("board").addEventListener("pointermove", event => {
+        const marker = event.target.closest("[data-position]");
+        const previewKey = marker ? marker.getAttribute("data-position") : null;
+        if (previewKey !== ui.previewKey) {
+          ui.previewKey = previewKey;
+          renderBoard();
+        }
+      });
+      document.getElementById("board").addEventListener("pointerleave", () => {
+        if (ui.previewKey !== null) {
+          ui.previewKey = null;
+          renderBoard();
+        }
+      });
+      document.getElementById("board").addEventListener("click", event => {
+        const marker = event.target.closest("[data-position]");
+        if (marker) {
+          selectPosition(marker.getAttribute("data-position"));
+          confirmPlacement();
+        }
+      });
+      startGame();
+    }
+  </script>
+</body>
+</html>
